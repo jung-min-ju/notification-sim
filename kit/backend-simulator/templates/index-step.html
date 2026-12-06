@@ -87,6 +87,20 @@ svg text{font-family:var(--f-ui)}
 .pill text{font-size:10px;font-weight:600;fill:#fff}
 .pill.res rect{fill:var(--ok)}.pill.req rect{fill:var(--wrk)}.pill.sig rect{fill:var(--cur)}.pill.fail rect{fill:var(--bad)}
 .dotm{stroke:var(--bg);stroke-width:1.5}
+.clk .ax{stroke:var(--line);stroke-width:1.3}
+.clk .tk{font:9.5px var(--f-num);fill:var(--ink3)}
+.clk .tkl{stroke:var(--line);stroke-width:1}
+.clk .src{font-size:10.5px;font-weight:600;fill:var(--ink2)}
+.clk .nowt{font:600 11px var(--f-num);fill:var(--ink)}
+.clk .mk{stroke-dasharray:3 3;stroke-width:1.3}
+.clk .mkt{font-size:9.5px;font-weight:600}
+.clk .sp{stroke-dasharray:4 3;stroke-width:1.2}
+.clk .spt{font-size:9.5px;font-weight:600}
+.clk .pt{fill:var(--card);stroke:var(--ink3);stroke-width:1.2}
+.clk .pt.past{fill:var(--wrk);stroke:var(--wrk)}
+.clk .curl{stroke:var(--wrk);stroke-width:2}
+.clk .brk{fill:var(--card);stroke:none}
+.clk .brkt{font:600 11px var(--f-num);fill:var(--ink3)}
 body.embed h1,body.embed .chap{display:none}
 body.embed .wrap{max-width:720px;padding:2px}
 </style>
@@ -268,9 +282,10 @@ function build(){
     N[n.id]={...n,g,note,cv,cvt,r};
   });
   (CONFIG.texts||[]).forEach(t=>{el('text',{x:t.x,y:t.y,'text-anchor':t.align||'start','font-size':10.5,fill:'var(--ink3)'},gT).textContent=t.text});
+  CLK=el('g',{class:'clk'},svg);
   PILLS=el('g',{},svg);
 }
-let PILLS;
+let PILLS,CLK;
 /* ---- 상태 ---- */
 let SC,K=0,TAU=0,playing=false,started=false,SPEED=1;
 const steps=()=>SC.steps;
@@ -281,6 +296,23 @@ function rowsAt(k,tau){
   Object.assign(st,SC.init||{});
   for(let i=0;i<=k;i++)msgs(steps()[i]).forEach((m,j)=>{if(m.set&&(i<k||tau>=(j+1)*D))Object.assign(st,m.set)});
   return st;
+}
+/* ---- 시간 줄 (선택): 상황의 clock과 단계의 at(초). 2026-12-06 추가 ---- */
+const hms=(c,t,sec)=>{const b=(c.base||[8,0,0]);let x=Math.round(b[0]*3600+b[1]*60+b[2]+t);const h=Math.floor(x/3600)%24,m=Math.floor(x/60)%60,ss=x%60;const p=v=>String(v).padStart(2,'0');return sec?`${p(h)}:${p(m)}:${p(ss)}`:`${p(h)}:${p(m)}`};
+function clockX(c,t){const X0=40,X1=VW-30,sc=c.scale;for(let i=1;i<sc.length;i++){if(t<=sc[i][0]||i===sc.length-1){const [ta,fa]=sc[i-1],[tb,fb]=sc[i];const f=fa+(fb-fa)*clamp((t-ta)/((tb-ta)||1),0,1);return X0+(X1-X0)*f}}return X0}
+function clockNow(){const s=steps()[K],c=SC.clock;const a=K>0?steps()[K-1].at:(c.start||0),b=s.at;const n=msgs(s).length;const u=n?clamp(TAU/(n*D),0,1):clamp(TAU/HOLD,0,1);return a+(b-a)*ease(u)}
+function drawClock(){
+  CLK.innerHTML='';const c=SC.clock;if(!c)return;const Y=36,sec=c.fmt==='hms';
+  el('line',{class:'ax',x1:40,y1:Y,x2:VW-30,y2:Y},CLK);
+  (c.ticks||[]).forEach(t=>{const x=clockX(c,t);el('line',{class:'tkl',x1:x,y1:Y-3,x2:x,y2:Y+3},CLK);el('text',{class:'tk',x,y:Y+22,'text-anchor':'middle'},CLK).textContent=hms(c,t,sec)});
+  const col=t=>`var(--${t||'bad'})`;
+  (c.spans||[]).forEach(sp=>{const a=clockX(c,sp.a),b=clockX(c,sp.b);el('rect',{class:'sp',x:a,y:Y-9,width:b-a,height:18,rx:3,fill:col((sp.tone||'bad')==='bad'?'bad-bg':'wrk-bg'),stroke:col(sp.tone)},CLK);
+    el('text',{class:'spt',x:(a+b)/2,y:Y+4,'text-anchor':'middle',fill:col(sp.tone)},CLK).textContent=sp.text});
+  if(c.brk!=null){const x=40+(VW-70)*c.brk;el('rect',{class:'brk',x:x-6,y:Y-11,width:12,height:22},CLK);el('text',{class:'brkt',x,y:Y+4,'text-anchor':'middle'},CLK).textContent='≈'}
+  (c.marks||[]).forEach(m=>{const x=clockX(c,m.t);el('line',{class:'mk',x1:x,y1:Y-14,x2:x,y2:Y+10,stroke:col(m.tone||'retry')},CLK);el('text',{class:'mkt',x,y:Y-18,'text-anchor':m.align||'middle',fill:col(m.tone||'retry')},CLK).textContent=m.label});
+  steps().forEach((s,i)=>{if(s.at==null)return;el('circle',{class:'pt'+(i<K||(i===K&&TAU>=msgs(s).length*D)?' past':''),cx:clockX(c,s.at),cy:Y,r:3.2},CLK)});
+  const t=clockNow(),x=clockX(c,t);el('line',{class:'curl',x1:x,y1:Y-10,x2:x,y2:Y+10},CLK);el('circle',{cx:x,cy:Y,r:4.5,fill:'var(--wrk)',stroke:'var(--bg)','stroke-width':1.5},CLK);
+  const g=el('text',{x:10,y:Y-18},CLK);const a=el('tspan',{class:'src'},g);a.textContent=c.source+'  ';const b=el('tspan',{class:'nowt'},g);b.textContent=hms(c,t,true);
 }
 function render(){
   const s=steps()[K];
@@ -307,6 +339,7 @@ function render(){
       const bb=t.getBBox(),w=bb.width+12,h=16;let px=x,py=y-14;px=clamp(px,w/2+2,VW-w/2-2);py=clamp(py,h/2+2,VH-h/2-2);
       el('rect',{x:px-w/2,y:py-h/2,width:w,height:h,rx:8},g);g.appendChild(t);t.setAttribute('x',px);t.setAttribute('y',py+3.5)}
   });
+  drawClock();
   $('play').textContent=playing?'일시정지':'재생';
 }
 function go(k,play){K=clamp(k,0,steps().length-1);TAU=0;if(play!=null)playing=play;started=true;render()}
@@ -317,6 +350,7 @@ function setScene(id){
     const li=document.createElement('li');li.className='st';li.tabIndex=0;li.setAttribute('role','button');li.setAttribute('aria-label',(i+1)+'단계: '+s.title);
     li.innerHTML='<span></span><span></span>';li.children[0].textContent=i+1;li.children[1].textContent=s.title;
     const f=()=>go(i,true);li.onclick=f;li.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();f()}};ol.appendChild(li)});
+  const hid=new Set(SC.hide||[]);for(const id in N)N[id].g.style.display=hid.has(id)?'none':'';for(const id in E)E[id].g.style.display=hid.has(id)?'none':'';
   K=0;TAU=0;render();
 }
 /* ---- 화면 ---- */
@@ -343,6 +377,7 @@ window.__sim={type:'step',get kind(){return CONFIG.kind},get scenes(){return CON
   get steps(){return SC.steps},get step(){return K},get playing(){return playing},
   at(k,u){K=k;const s=steps()[k];TAU=u==null?stepLen(s):u*msgs(s).length*D;playing=false;render()},
   msgTimes(k){return msgs(steps()[k]).map((m,j)=>(j+.5)/Math.max(1,msgs(steps()[k]).length))},
+  get clock(){return SC.clock?clockNow():null},
   config:CONFIG};
 })();
 </script>

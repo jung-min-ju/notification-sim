@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>푸시 발송: 재시도 지연, 처리 공백, 점유 회수</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<style>
+/* ===== 단계형 뼈대 엔진: 고치지 않는다. 바꿀 것은 CONFIG에만 쓴다. ===== */
+:root{
+  --bg:#ffffff;--card:#ffffff;--ink:#1f2328;--ink2:#59636e;--ink3:#8c959f;--line:#d8dee4;--soft:#f6f8fa;--grid:#eef1f4;
+  --cur:#c2571a;--wrk:#2b66c9;--retry:#c98f00;--bad:#cf222e;--bad-bg:#ffebe9;--ok:#1a7f37;--ok-bg:#e8f5ec;--pend-bg:#fff6dd;
+  --cur-bg:#fff3e8;--wrk-bg:#eef4ff;
+  --f-ui:"IBM Plex Sans KR",system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  --f-num:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0d1117;--card:#0d1117;--ink:#e6edf3;--ink2:#9da7b3;--ink3:#6e7781;--line:#30363d;--soft:#161b22;--grid:#21262d;
+  --cur:#e07a3c;--wrk:#5a8ae0;--retry:#e0b040;--bad:#ff7b72;--bad-bg:#3a1d1d;--ok:#56d364;--ok-bg:#12261a;--pend-bg:#2e2611;
+  --cur-bg:#2a1c10;--wrk-bg:#121c30;color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0d1117;--card:#0d1117;--ink:#e6edf3;--ink2:#9da7b3;--ink3:#6e7781;--line:#30363d;--soft:#161b22;--grid:#21262d;
+  --cur:#e07a3c;--wrk:#5a8ae0;--retry:#e0b040;--bad:#ff7b72;--bad-bg:#3a1d1d;--ok:#56d364;--ok-bg:#12261a;--pend-bg:#2e2611;
+  --cur-bg:#2a1c10;--wrk-bg:#121c30;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:14px/1.5 var(--f-ui);word-break:keep-all;-webkit-text-size-adjust:100%}
+.wrap{max-width:1040px;margin:0 auto;padding:16px 16px 24px;display:flex;flex-direction:column;gap:10px}
+h1{font-size:18px;margin:0;font-weight:600}
+.chap{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;font-size:12.5px}
+.chap a{padding:3px 10px;border:1px solid var(--line);border-radius:999px;color:var(--ink2);text-decoration:none}
+.chap a[aria-current="page"]{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+.chap i{color:var(--ink3);font-style:normal}
+.bar{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink2);flex-wrap:wrap}
+.bar select,.bar button{font:inherit;font-size:12.5px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--ink);cursor:pointer}
+.bar #play{background:var(--wrk);color:#fff;border-color:var(--wrk);font-weight:600;min-width:72px}
+.bar button:disabled{opacity:.45;cursor:default}
+.bar .cnt{margin-left:auto;font:600 12.5px var(--f-num);color:var(--ink)}
+button:focus-visible,select:focus-visible,.st:focus-visible{outline:2px solid var(--wrk);outline-offset:2px}
+/* 16:10 한 화면 = 왼쪽 단계 30 + 오른쪽 그림 70 */
+.frame{container:frame/inline-size;aspect-ratio:16/10;min-width:698px;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,7fr);border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card)}
+.side{min-height:0;overflow:hidden;border-right:1px solid var(--line);padding:9px 11px;display:flex;flex-direction:column;gap:6px;font-size:clamp(10.5px,1.4cqi,13.5px);line-height:1.38}
+.now{background:var(--wrk-bg);border-radius:9px;padding:8px 10px}
+.now .grp{font-size:.82em;font-weight:600;color:var(--wrk)}
+.now .grp.prob{color:var(--bad)}.now .grp.sum{color:var(--ink2)}
+.now h2{margin:2px 0 0;font-size:1.12em;line-height:1.3}
+.doing{border:1px dashed var(--line);border-radius:9px;padding:6px 10px}
+.doing b{display:block;font-size:.86em;color:var(--wrk);margin-bottom:2px}
+.doing ul{margin:0;padding:0;list-style:none}
+.doing li{position:relative;padding-left:1.1em;color:var(--ink)}
+.doing li::before{content:"→";position:absolute;left:0;color:var(--ink3)}
+.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;min-height:0}
+.list .gh{font-size:.78em;font-weight:600;color:var(--ink3);margin:3px 0 0}
+.list .gh.prob{color:var(--bad)}
+.st{display:flex;gap:7px;padding:1px 6px;border-radius:6px;cursor:pointer;color:var(--ink3);font-size:.93em}
+.st span:first-child{font:600 .9em var(--f-num);width:1.2em;flex:none;padding-top:.08em}
+.st.past{color:var(--ink2)}
+.st.cur{background:var(--wrk-bg);color:var(--wrk);font-weight:600}
+.main{min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto}
+.main svg{width:100%;height:100%;display:block}
+.key{display:flex;flex-wrap:wrap;gap:2px 12px;padding:0 12px 8px;font-size:11.5px;color:var(--ink2)}
+.key span{display:inline-flex;align-items:center;gap:5px}
+.key b{width:14px;height:0;border-top:2px solid;display:inline-block}
+.key b.dash{border-top:1.5px dashed var(--ink3);width:14px}
+svg text{font-family:var(--f-ui)}
+.n rect.b,.n path.b{fill:var(--card);stroke:var(--line);stroke-width:1.3}
+.n .t{font-size:12.5px;font-weight:600;fill:var(--ink)}
+.n .s{font-size:10px;fill:var(--ink2)}
+.n .rk{font-size:10px;fill:var(--ink2)}
+.n .rv{font-size:10px;font-weight:600;fill:var(--ink)}
+.n .rbg{fill:var(--soft)}
+.n .rbg.pend{fill:var(--pend-bg)}.n .rbg.ok{fill:var(--ok-bg)}.n .rbg.bad{fill:var(--bad-bg)}
+.n .note{font-size:10px;font-weight:600}
+.n.on rect.b,.n.on path.b{stroke:var(--wrk);stroke-width:2.2}
+.n.on .t{fill:var(--wrk)}
+.n.off{opacity:.3}
+.n.cand rect.b{stroke-dasharray:4 3}
+.n .cv{fill:var(--bad-bg);opacity:.92}
+.n .cvt{font-size:12px;font-weight:700;fill:var(--bad)}
+.e path{fill:none;stroke:var(--line);stroke-width:1.3}
+.e.off{opacity:.35}
+.e.on path{stroke-width:2}
+.e.req.on path{stroke:var(--wrk)}.e.res.on path{stroke:var(--ok)}.e.sig.on path{stroke:var(--cur)}.e.fail.on path{stroke:var(--bad)}
+.pill rect{stroke:none}
+.pill text{font-size:10px;font-weight:600;fill:#fff}
+.pill.res rect{fill:var(--ok)}.pill.req rect{fill:var(--wrk)}.pill.sig rect{fill:var(--cur)}.pill.fail rect{fill:var(--bad)}
+.dotm{stroke:var(--bg);stroke-width:1.5}
+.clk .ax{stroke:var(--line);stroke-width:1.3}
+.clk .tk{font:9.5px var(--f-num);fill:var(--ink3)}
+.clk .tkl{stroke:var(--line);stroke-width:1}
+.clk .src{font-size:10.5px;font-weight:600;fill:var(--ink2)}
+.clk .nowt{font:600 11px var(--f-num);fill:var(--ink)}
+.clk .mk{stroke-dasharray:3 3;stroke-width:1.3}
+.clk .mkt{font-size:9.5px;font-weight:600}
+.clk .sp{stroke-dasharray:4 3;stroke-width:1.2}
+.clk .spt{font-size:9.5px;font-weight:600}
+.clk .pt{fill:var(--card);stroke:var(--ink3);stroke-width:1.2}
+.clk .pt.past{fill:var(--wrk);stroke:var(--wrk)}
+.clk .curl{stroke:var(--wrk);stroke-width:2}
+.clk .brk{fill:var(--card);stroke:none}
+.clk .brkt{font:600 11px var(--f-num);fill:var(--ink3)}
+body.embed h1,body.embed .chap{display:none}
+body.embed .wrap{max-width:720px;padding:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="ttl"></h1>
+  <nav class="chap" id="chap" aria-label="화면"></nav>
+  <div class="bar">
+    <select id="scene" aria-label="상황"></select>
+    <button type="button" id="play">재생</button>
+    <button type="button" id="prev">이전</button>
+    <button type="button" id="next">다음</button>
+    <button type="button" id="first">처음으로</button>
+    <label>속도 <select id="speed"><option value="0.6">느리게</option><option value="1" selected>보통</option><option value="1.6">빠르게</option></select></label>
+    <span class="cnt" id="cnt"></span>
+  </div>
+  <div class="frame" id="frame">
+    <aside class="side">
+      <div class="now"><div class="grp" id="grp"></div><h2 id="stitle"></h2></div>
+      <div class="doing"><b>지금 하는 일</b><ul id="doing"></ul></div>
+      <ol class="list" id="list"></ol>
+    </aside>
+    <div class="main">
+      <svg id="svg" role="img" aria-label="구성요소 그림"></svg>
+      <div class="key" id="key"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ===================== CONFIG START =====================
+   이 블록만 채운다. 형식은 references/step.md "CONFIG 형식".
+   src는 근거 파일:줄이다. 화면에는 나오지 않고 README에 옮겨 적는다.
+   기존 구조: KTB4-5th-BE dev 7188ea8 (2026-10-11) / 워커 구조: dev 08ba20c (2026-12-06) */
+const CONFIG={
+  title:'푸시 발송: 재시도 지연, 처리 공백, 점유 회수',
+  kind:'flow',
+  view:[800,660],
+  chapters:null,
+  nodes:[
+    {id:'BAT',type:'box',x:30,y:110,w:190,h:150,title:'서버 A · 08시 배치',sub:'만들기 → 보내기 → 기다리기'},
+    {id:'EX', type:'box',x:30,y:400,w:190,h:150,title:'실행기',sub:'작업마다 가상 스레드 · 20칸'},
+    {id:'WA', type:'box',x:30,y:110,w:190,h:150,title:'서버 A · 워커 A',sub:'1초마다 빈 칸 확인'},
+    {id:'WB', type:'box',x:30,y:400,w:190,h:150,title:'서버 B · 워커 B',sub:'1초마다 빈 칸 확인'},
+    {id:'J1', type:'db', x:310,y:150,w:280,h:300,title:'발송 작업 테이블 · 기존 구조',
+     rows:[{key:'rest',label:'보낼 작업',value:'32,000건 대기'},{key:'fail',label:'실패한 20건',value:'없음'},
+           {key:'next',label:'다음 시도 시각',value:'없음'},{key:'own',label:'담당 표시',value:'칼럼 없음'}]},
+    {id:'J2', type:'db', x:310,y:150,w:280,h:300,title:'발송 작업 테이블 · 워커 구조',
+     rows:[{key:'st',label:'상태',value:'대기'},{key:'tok',label:'점유 토큰',value:'없음'},
+           {key:'until',label:'점유 기한',value:'없음'},{key:'try',label:'시도 횟수',value:'0'}]},
+    {id:'WP', type:'ext',x:640,y:285,w:140,h:90,title:'외부 푸시',sub:'응답 최대 10초'}
+  ],
+  texts:[],
+  edges:[
+    {id:'BAT-J',from:'BAT',to:'J1',pts:[[220,180],[310,180]]},
+    {id:'J-BAT',from:'J1',to:'BAT',pts:[[310,230],[220,230]]},
+    {id:'BAT-EX',from:'BAT',to:'EX',pts:[[125,260],[125,400]]},
+    {id:'EX-J',from:'EX',to:'J1',pts:[[220,425],[310,425]]},
+    {id:'EX-WP',from:'EX',to:'WP',pts:[[125,550],[125,610],[710,610],[710,375]]},
+    {id:'WA-J',from:'WA',to:'J2',pts:[[220,180],[310,180]]},
+    {id:'J-WA',from:'J2',to:'WA',pts:[[310,230],[220,230]]},
+    {id:'WB-J',from:'WB',to:'J2',pts:[[220,415],[310,415]]},
+    {id:'J-WB',from:'J2',to:'WB',pts:[[310,440],[220,440]]},
+    {id:'WA-WP',from:'WA',to:'WP',pts:[[125,110],[125,85],[710,85],[710,285]]},
+    {id:'WB-WP',from:'WB',to:'WP',pts:[[125,550],[125,610],[710,610],[710,375]]}
+  ],
+  legend:[['req','요청·저장'],['res','응답·조회 결과'],['sig','외부 호출'],['fail','실패·거절']],
+  scenes:[
+   /* 1. 재시도 지연 — 실측(#192)에 맞춘 시간 */
+   {id:'retry',tab:'1. 기존 구조의 재시도 지연',hide:['WA','WB','J2','WA-J','J-WA','WB-J','J-WB','WA-WP','WB-WP'],
+    clock:{source:'실측 시간',fmt:'hm',scale:[[0,0],[540,1]],ticks:[0,60,120,180,240,300,360,420,480,540],
+      marks:[{t:300,label:'재시도 시각 08:05'},{t:453.8,label:'첫 회차 끝',tone:'ink2',align:'start'}],
+      spans:[{a:300.3,b:453.5,text:'153초 기다림'}]},
+    steps:[
+    {group:'flow',at:0,title:'08시 배치가 작업을 한꺼번에 꺼내요',active:['BAT','J1','EX'],
+     doing:['보낼 시각이 된 작업 32,000건을 모두 조회해요','작업마다 가상 스레드를 만들어 실행기에 넣어요'],
+     msgs:[{edge:'BAT-J',label:'보낼 작업 조회',kind:'req'},{edge:'J-BAT',label:'32,000건',kind:'res'},{edge:'BAT-EX',label:'32,000건 넣기',kind:'req'}],
+     notes:{EX:['32,000건 대기','pend']},
+     src:'PushDispatchService.java:40'},
+    {group:'flow',at:0.3,title:'20칸씩 보내고, 처음 20건이 실패해요',active:['EX','WP','J1'],
+     doing:['세마포어 20개로 동시 발송을 20건으로 묶어요','실패한 작업은 5분 뒤 다시 보내도록 적어요','세마포어: 동시에 들어갈 수 있는 수를 세는 표'],
+     msgs:[{edge:'EX-WP',label:'푸시 20건',kind:'sig'},{edge:'EX-WP',rev:true,label:'실패 20건',kind:'fail',fail:true},
+           {edge:'EX-J',label:'재시도 기록',kind:'req',set:{fail:['재시도 대기','pend'],next:['08:05:00','pend']}}],
+     src:'PushNotification.java:121'},
+    {group:'prob',at:300,title:'08:05가 지나도 재시도는 못 들어가요',active:['BAT','EX','J1'],
+     doing:['실패한 20건의 재시도 시각이 지났어요','배치는 실행기가 다 끝나야 다음으로 가요','실행기에는 아직 10,860건이 남아 있어요'],
+     msgs:[{edge:'EX-J',label:'발송 결과 저장',kind:'req',set:{rest:['10,860건 대기','pend'],next:['08:05:00 지남','bad']}}],
+     covers:{BAT:'실행기 끝나기를 기다림'},notes:{EX:['10,860건 남음','pend']},
+     src:'PushDispatchService.java:44'},
+    {group:'prob',at:453.8,title:'첫 회차가 끝나야 재시도 시각을 찾아요',active:['BAT','J1','EX'],
+     doing:['08:07:34에 첫 회차 31,980건이 끝나요','그제서야 가장 이른 다음 시도 시각을 조회해요'],
+     msgs:[{edge:'EX-J',label:'마지막 결과 저장',kind:'req',set:{rest:['31,980건 보냄','ok']}},
+           {edge:'BAT-J',label:'다음 시도 시각 조회',kind:'req'},{edge:'J-BAT',label:'08:05:00',kind:'res'}],
+     src:'PushDispatchService.java:49'},
+    {group:'flow',at:454,title:'이미 지난 시각이라 바로 재시도해요',active:['BAT','EX','WP','J1'],
+     doing:['기다릴 시간이 0이라 바로 다시 조회해요','실패했던 20건을 보내고 결과를 저장해요'],
+     msgs:[{edge:'BAT-EX',label:'재시도 20건',kind:'req'},{edge:'EX-WP',label:'푸시 20건',kind:'sig'},
+           {edge:'EX-WP',rev:true,label:'수락',kind:'res'},{edge:'EX-J',label:'수락 저장',kind:'req',set:{fail:['수락','ok'],next:['없음','']}}],
+     src:'NotificationScheduler.java:106'},
+    {group:'sum',at:454,title:'재시도는 첫 회차 길이만큼 밀려요',active:['BAT','EX'],
+     doing:['재시도 시각이 와도 실행기가 빌 때까지 못 들어가요','작업 16,000건이면 회차가 227초라 지연이 없어요','32,000건이면 회차가 300초를 넘어 153초 늦어요'],
+     notes:{BAT:['한 실행 안에서 차례대로','bad']},
+     src:'NotificationScheduler.java:100'}
+   ]},
+   /* 2. 배치 중단 뒤 처리 공백 — 시뮬레이션 시간 */
+   {id:'gap',tab:'2. 배치 중단 뒤 처리 공백',hide:['WA','WB','J2','WA-J','J-WA','WB-J','J-WB','WA-WP','WB-WP'],
+    clock:{source:'시뮬레이션 시간',fmt:'hm',scale:[[0,0],[240,0.55],[14400,1]],ticks:[0,60,120,180,240,14400],brk:0.66,
+      marks:[{t:180,label:'서버 재시작',tone:'bad'},{t:14400,label:'발송 기한',tone:'bad',align:'end'}],
+      spans:[{a:200,b:14400,text:'아무도 안 보냄'}]},
+    steps:[
+    {group:'flow',at:60,title:'08시 배치가 실행기로 보내는 중이에요',active:['BAT','EX','WP','J1'],
+     doing:['배치 한 실행이 조회부터 발송까지 맡아요','보내는 동안에도 작업 상태는 "대기"예요'],
+     msgs:[{edge:'BAT-J',label:'보낼 작업 조회',kind:'req'},{edge:'J-BAT',label:'32,000건',kind:'res'},
+           {edge:'BAT-EX',label:'32,000건 넣기',kind:'req'},{edge:'EX-WP',label:'푸시 20건',kind:'sig'},
+           {edge:'EX-WP',rev:true,label:'실패 20건',kind:'fail',fail:true},{edge:'EX-J',label:'재시도 기록',kind:'req',set:{fail:['재시도 대기','pend'],next:['08:05:00','pend']}}],
+     src:'PushDispatchService.java:40'},
+    {group:'prob',at:180,title:'08:03에 서버가 재시작돼요',active:['BAT','EX','WP'],
+     doing:['실행기와 배치 스레드가 함께 사라져요','보내던 20건은 결과를 남기지 못해요'],
+     msgs:[{edge:'EX-WP',label:'끊김',kind:'fail',fail:true,set:{rest:['19,340건 대기','pend']}}],
+     covers:{BAT:'서버 재시작',EX:'서버 재시작'},
+     src:'NotificationScheduler.java:54'},
+    {group:'prob',at:200,title:'DB에는 미완료 작업이 남아 있어요',active:['J1','BAT'],
+     doing:['19,340건은 "대기", 20건은 "재시도"로 남아요','누가 하던 작업인지 표시할 칼럼이 없어요'],
+     notes:{BAT:['다시 떴지만 할 일 없음','bad'],J1:['미완료 19,360건','pend']},
+     src:'PushDispatchService.java:40'},
+    {group:'prob',at:14400,title:'이어 보낼 실행 주체가 없어요',active:['BAT','J1'],
+     doing:['발송을 부르는 곳은 08시 배치 하나뿐이에요','다음 실행은 내일 08:00이라 정오를 넘겨요'],
+     msgs:[{edge:'BAT-J',label:'조회 없음',kind:'fail',fail:true,set:{rest:['19,340건 기한 지남','bad'],fail:['재시도 못 함','bad'],next:['08:05:00 지남','bad']}}],
+     notes:{J1:['정오 발송 기한 지남','bad']},
+     src:'NotificationScheduler.java:48'},
+    {group:'sum',at:14400,title:'작업은 DB에 있는데 실행이 메모리에 있어요',active:['BAT','EX','J1'],
+     doing:['진행 상황이 실행기와 sleep 반복 안에만 있어요','서버가 내려가면 그 진행 상황이 사라져요','내일 배치는 기한이 지난 작업을 실패로 정리해요'],
+     notes:{J1:['미완료 19,360건','bad']},
+     src:'PushDispatchService.java:78'}
+   ]},
+   /* 3. 워커 분리 뒤 회수와 늦은 결과 — 시뮬레이션 시간 */
+   {id:'lease',tab:'3. 워커 분리 뒤 회수와 결과 반영',hide:['BAT','EX','J1','BAT-J','J-BAT','BAT-EX','EX-J','EX-WP'],
+    clock:{source:'시뮬레이션 시간',fmt:'hms',scale:[[0,0],[40,1]],ticks:[0,10,20,30,40],
+      marks:[{t:31,label:'A 점유 기한',tone:'retry'}],
+      spans:[{a:2,b:33,text:'워커 A 멈춤'}]},
+    steps:[
+    {group:'flow',at:1,title:'워커 A가 작업을 점유해요',active:['WA','J2'],
+     doing:['빈 칸 수만큼 점유할 작업을 잠그고 골라요','토큰 A와 점유 기한(+30초)을 함께 저장해요','점유: 다른 워커가 같은 작업을 못 잡는 표시'],
+     msgs:[{edge:'WA-J',label:'점유할 작업 조회',kind:'req'},{edge:'J-WA',label:'작업 1',kind:'res'},
+           {edge:'WA-J',label:'처리 중 · 토큰 A',kind:'req',set:{st:['처리 중','pend'],tok:['A','pend'],until:['08:00:31','pend']}}],
+     src:'PushLeaseService.java:45'},
+    {group:'flow',at:2,title:'푸시를 보내던 워커 A가 멈춰요',active:['WA','WP'],
+     doing:['DB 트랜잭션 밖에서 외부 푸시를 불러요','응답을 받기 전에 워커 A가 멈춰요'],
+     msgs:[{edge:'WA-WP',label:'푸시',kind:'sig'}],
+     covers:{WA:'멈춤'},
+     src:'PushDispatchWorker.java:86'},
+    {group:'prob',at:31,title:'점유 기한이 지나 다시 고를 수 있어요',active:['WB','J2'],
+     doing:['워커 B는 1초마다 점유할 작업을 찾아요','기한이 지난 "처리 중" 작업도 대상이에요'],
+     msgs:[{edge:'WB-J',label:'점유할 작업 조회',kind:'req'},{edge:'J-WB',label:'작업 1',kind:'res'}],
+     covers:{WA:'멈춤'},notes:{J2:['토큰 A 기한 지남','bad']},
+     src:'PushNotificationRepository.java:54'},
+    {group:'flow',at:31.2,title:'워커 B가 토큰 B로 회수해요',active:['WB','J2','WP'],
+     doing:['토큰을 B로, 기한을 08:01:01로 바꿔요','워커 B가 같은 작업을 다시 보내요'],
+     msgs:[{edge:'WB-J',label:'처리 중 · 토큰 B',kind:'req',set:{tok:['B','pend'],until:['08:01:01','pend']}},{edge:'WB-WP',label:'푸시',kind:'sig'}],
+     covers:{WA:'멈춤'},
+     src:'PushNotificationRepository.java:64'},
+    {group:'prob',at:33,title:'깨어난 A의 결과는 반영되지 않아요',active:['WA','J2'],
+     doing:['A가 토큰 A로 "수락"을 저장하려 해요','토큰이 B로 바뀌었고 A의 기한도 지났어요','두 조건이 안 맞아 바뀐 행이 0개예요'],
+     msgs:[{edge:'WA-J',label:'수락 저장 · 토큰 A',kind:'fail',fail:true}],
+     notes:{J2:['0행 반영 · 거절','bad']},
+     src:'PushNotificationRepository.java:135'},
+    {group:'flow',at:34,title:'토큰이 맞는 B의 결과만 저장돼요',active:['WB','WP','J2'],
+     doing:['외부 푸시가 B에게 수락을 돌려줘요','토큰 B가 맞아 "수락"과 시도 1회가 남아요'],
+     msgs:[{edge:'WB-WP',rev:true,label:'수락',kind:'res'},
+           {edge:'WB-J',label:'수락 저장 · 토큰 B',kind:'req',set:{st:['수락','ok'],tok:['없음',''],until:['없음',''],try:['1','ok']}}],
+     src:'PushNotificationRepository.java:126'},
+    {group:'sum',at:34,title:'기한과 토큰이 결과를 한 번만 남겨요',active:['WA','WB','J2'],
+     doing:['멈춘 워커의 작업은 기한 뒤 다른 워커가 이어 가요','결과는 지금 토큰을 가진 워커만 저장해요','A가 멈추기 전 보냈다면 푸시는 두 번 갈 수 있어요'],
+     notes:{J2:['수락 1번만 기록','ok']},
+     src:'PushWorkerEndToEndTest.java:144'}
+   ]}
+  ]
+};
+/* ====================== CONFIG END ====================== */
+
+/* ===================== 엔진 (고치지 않는다) ===================== */
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg';
+const Q=new URLSearchParams(location.search),EMBED=Q.has('embed');
+if(EMBED)document.body.classList.add('embed');
+if(Q.get('theme'))document.documentElement.dataset.theme=Q.get('theme');
+const D=1.15,HOLD=1.8;                       // 메시지 하나 이동 시간, 단계 끝에서 멈추는 시간(초, 보통 속도)
+const GROUP={flow:'흐름',prob:'문제',sum:'정리'};
+const [VW,VH]=CONFIG.view;
+const svg=$('svg');svg.setAttribute('viewBox',`0 0 ${VW} ${VH}`);svg.setAttribute('preserveAspectRatio','xMidYMin meet');
+const el=(tag,attrs,parent)=>{const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e};
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),ease=u=>{u=clamp(u,0,1);return u<.5?2*u*u:1-Math.pow(-2*u+2,2)/2};
+function along(pts,u){const L=[];let tot=0;for(let i=1;i<pts.length;i++){const d=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);L.push(d);tot+=d}
+  let r=u*tot;for(let i=0;i<L.length;i++){if(r<=L[i]||i===L.length-1){const v=L[i]?clamp(r/L[i],0,1):1;return [pts[i][0]+(pts[i+1][0]-pts[i][0])*v,pts[i][1]+(pts[i+1][1]-pts[i][1])*v]}r-=L[i]}return pts[pts.length-1]}
+const N={},E={},ROW={};
+/* ---- 그림 만들기 ---- */
+function build(){
+  svg.innerHTML='';
+  const gE=el('g',{},svg),gN=el('g',{},svg),gT=el('g',{},svg);
+  CONFIG.edges.forEach(e=>{const g=el('g',{class:'e'},gE);el('path',{d:'M'+e.pts.map(p=>p.join(',')).join('L')},g);
+    const [x1,y1]=e.pts[e.pts.length-1],[x0,y0]=e.pts[e.pts.length-2],a=Math.atan2(y1-y0,x1-x0);
+    el('path',{d:`M${x1},${y1}L${x1-6*Math.cos(a-.45)},${y1-6*Math.sin(a-.45)}M${x1},${y1}L${x1-6*Math.cos(a+.45)},${y1-6*Math.sin(a+.45)}`},g);E[e.id]={...e,g}});
+  CONFIG.nodes.forEach(n=>{
+    const g=el('g',{class:'n'+(n.candidate?' cand':''),'data-id':n.id},gN);const r={x:n.x,y:n.y,w:n.w,h:n.h};
+    if(n.type==='db'){const ry=9;el('path',{class:'b',d:`M${n.x},${n.y+ry}A${n.w/2},${ry} 0 0 1 ${n.x+n.w},${n.y+ry}V${n.y+n.h-ry}A${n.w/2},${ry} 0 0 1 ${n.x},${n.y+n.h-ry}Z`},g);
+      el('path',{class:'b',d:`M${n.x},${n.y+ry}A${n.w/2},${ry} 0 0 0 ${n.x+n.w},${n.y+ry}`,fill:'none'},g)}
+    else el('rect',{class:'b',x:n.x,y:n.y,width:n.w,height:n.h,rx:n.type==='client'?12:8},g);
+    const tY=n.type==='db'?n.y+34:n.y+22;
+    el('text',{class:'t',x:n.x+n.w/2,y:tY,'text-anchor':'middle'},g).textContent=n.title;
+    if(n.sub)el('text',{class:'s',x:n.x+n.w/2,y:tY+15,'text-anchor':'middle'},g).textContent=n.sub;
+    (n.rows||[]).forEach((row,i)=>{const y=tY+12+i*26;el('rect',{class:'rbg',x:n.x+10,y,width:n.w-20,height:20,rx:4},g);
+      el('text',{class:'rk',x:n.x+18,y:y+14},g).textContent=row.label;
+      const v=el('text',{class:'rv',x:n.x+n.w-18,y:y+14,'text-anchor':'end'},g);ROW[row.key]={bg:g.lastChild.previousSibling.previousSibling,v,def:row.value}});
+    const note=el('text',{class:'note',x:n.x+n.w/2,y:n.y+n.h-10,'text-anchor':'middle'},g);
+    const cy=n.type==='db'?n.y+n.h/2:tY+(n.sub?20:8);       // 덮개는 이름 아래부터 덮는다
+    const cv=el('rect',{class:'cv',x:n.x+1,y:cy,width:n.w-2,height:n.y+n.h-1-cy,rx:6,visibility:'hidden'},g);
+    const cvt=el('text',{class:'cvt',x:n.x+n.w/2,y:cy+(n.y+n.h-cy)/2+4,'text-anchor':'middle',visibility:'hidden'},g);
+    N[n.id]={...n,g,note,cv,cvt,r};
+  });
+  (CONFIG.texts||[]).forEach(t=>{el('text',{x:t.x,y:t.y,'text-anchor':t.align||'start','font-size':10.5,fill:'var(--ink3)'},gT).textContent=t.text});
+  CLK=el('g',{class:'clk'},svg);
+  PILLS=el('g',{},svg);
+}
+let PILLS,CLK;
+/* ---- 상태 ---- */
+let SC,K=0,TAU=0,playing=false,started=false,SPEED=1;
+const steps=()=>SC.steps;
+const msgs=s=>s.msgs||[];
+const stepLen=s=>msgs(s).length*D+HOLD;
+function rowsAt(k,tau){
+  const st={};CONFIG.nodes.forEach(n=>(n.rows||[]).forEach(r=>st[r.key]=[r.value,'']));
+  Object.assign(st,SC.init||{});
+  for(let i=0;i<=k;i++)msgs(steps()[i]).forEach((m,j)=>{if(m.set&&(i<k||tau>=(j+1)*D))Object.assign(st,m.set)});
+  return st;
+}
+/* ---- 시간 줄 (선택): 상황의 clock과 단계의 at(초). 2026-12-06 추가 ---- */
+const hms=(c,t,sec)=>{const b=(c.base||[8,0,0]);let x=Math.round(b[0]*3600+b[1]*60+b[2]+t);const h=Math.floor(x/3600)%24,m=Math.floor(x/60)%60,ss=x%60;const p=v=>String(v).padStart(2,'0');return sec?`${p(h)}:${p(m)}:${p(ss)}`:`${p(h)}:${p(m)}`};
+function clockX(c,t){const X0=40,X1=VW-30,sc=c.scale;for(let i=1;i<sc.length;i++){if(t<=sc[i][0]||i===sc.length-1){const [ta,fa]=sc[i-1],[tb,fb]=sc[i];const f=fa+(fb-fa)*clamp((t-ta)/((tb-ta)||1),0,1);return X0+(X1-X0)*f}}return X0}
+function clockNow(){const s=steps()[K],c=SC.clock;const a=K>0?steps()[K-1].at:(c.start||0),b=s.at;const n=msgs(s).length;const u=n?clamp(TAU/(n*D),0,1):clamp(TAU/HOLD,0,1);return a+(b-a)*ease(u)}
+function drawClock(){
+  CLK.innerHTML='';const c=SC.clock;if(!c)return;const Y=36,sec=c.fmt==='hms';
+  el('line',{class:'ax',x1:40,y1:Y,x2:VW-30,y2:Y},CLK);
+  (c.ticks||[]).forEach(t=>{const x=clockX(c,t);el('line',{class:'tkl',x1:x,y1:Y-3,x2:x,y2:Y+3},CLK);el('text',{class:'tk',x,y:Y+22,'text-anchor':'middle'},CLK).textContent=hms(c,t,sec)});
+  const col=t=>`var(--${t||'bad'})`;
+  (c.spans||[]).forEach(sp=>{const a=clockX(c,sp.a),b=clockX(c,sp.b);el('rect',{class:'sp',x:a,y:Y-9,width:b-a,height:18,rx:3,fill:col((sp.tone||'bad')==='bad'?'bad-bg':'wrk-bg'),stroke:col(sp.tone)},CLK);
+    el('text',{class:'spt',x:(a+b)/2,y:Y+4,'text-anchor':'middle',fill:col(sp.tone)},CLK).textContent=sp.text});
+  if(c.brk!=null){const x=40+(VW-70)*c.brk;el('rect',{class:'brk',x:x-6,y:Y-11,width:12,height:22},CLK);el('text',{class:'brkt',x,y:Y+4,'text-anchor':'middle'},CLK).textContent='≈'}
+  (c.marks||[]).forEach(m=>{const x=clockX(c,m.t);el('line',{class:'mk',x1:x,y1:Y-14,x2:x,y2:Y+10,stroke:col(m.tone||'retry')},CLK);el('text',{class:'mkt',x,y:Y-18,'text-anchor':m.align||'middle',fill:col(m.tone||'retry')},CLK).textContent=m.label});
+  steps().forEach((s,i)=>{if(s.at==null)return;el('circle',{class:'pt'+(i<K||(i===K&&TAU>=msgs(s).length*D)?' past':''),cx:clockX(c,s.at),cy:Y,r:3.2},CLK)});
+  const t=clockNow(),x=clockX(c,t);el('line',{class:'curl',x1:x,y1:Y-10,x2:x,y2:Y+10},CLK);el('circle',{cx:x,cy:Y,r:4.5,fill:'var(--wrk)',stroke:'var(--bg)','stroke-width':1.5},CLK);
+  const g=el('text',{x:10,y:Y-18},CLK);const a=el('tspan',{class:'src'},g);a.textContent=c.source+'  ';const b=el('tspan',{class:'nowt'},g);b.textContent=hms(c,t,true);
+}
+function render(){
+  const s=steps()[K];
+  $('grp').textContent=GROUP[s.group]||'';$('grp').className='grp '+(s.group||'');
+  $('stitle').textContent=s.title;
+  const ul=$('doing');ul.innerHTML='';s.doing.forEach(d=>{const li=document.createElement('li');li.textContent=d;ul.appendChild(li)});
+  $('cnt').textContent=(K+1)+' / '+steps().length;
+  [...$('list').querySelectorAll('.st')].forEach((li,i)=>{li.classList.toggle('cur',i===K);li.classList.toggle('past',i<K);li.setAttribute('aria-current',i===K?'step':'false')});
+  $('prev').disabled=K===0;$('next').disabled=K===steps().length-1;
+  const act=new Set(s.active||[]),used=new Set(msgs(s).map(m=>m.edge));
+  for(const id in N){const n=N[id],covered=!!(s.covers||{})[id];n.g.classList.toggle('on',act.has(id));n.g.classList.toggle('off',act.size>0&&!act.has(id)&&!covered);
+    const nt=TAU>=msgs(s).length*D?(s.notes||{})[id]:null;      // 메모는 메시지가 다 도착한 뒤에 보인다
+    n.note.textContent=nt?nt[0]:'';n.note.setAttribute('fill',nt?`var(--${nt[1]==='ok'?'ok':nt[1]==='bad'?'bad':'retry'})`:'none');
+    const cvr=(s.covers||{})[id];n.cv.setAttribute('visibility',cvr?'visible':'hidden');n.cvt.setAttribute('visibility',cvr?'visible':'hidden');n.cvt.textContent=cvr||''}
+  for(const id in E){const e=E[id],m=msgs(s).find(m=>m.edge===id);e.g.setAttribute('class','e'+(used.has(id)?' on '+(m.kind||'req'):' off'))}
+  const st=rowsAt(K,TAU);for(const k in ROW){const [v,tone]=st[k]||[ROW[k].def,''];ROW[k].v.textContent=v;ROW[k].bg.setAttribute('class','rbg '+(tone||''))}
+  // 움직이는 메시지
+  PILLS.innerHTML='';
+  msgs(s).forEach((m,j)=>{const a=j*D,u=(TAU-a)/D;if(u<0||u>1)return;
+    const e=E[m.edge],pts=m.rev?[...e.pts].reverse():e.pts,[x,y]=along(pts,ease(u)),kind=m.kind||'req';
+    el('circle',{class:'dotm',cx:x,cy:y,r:5,fill:`var(--${kind==='res'?'ok':kind==='sig'?'cur':kind==='fail'?'bad':'wrk'})`},PILLS);
+    if(m.fail&&u>.55){const [fx,fy]=along(pts,.55),g=el('g',{stroke:'var(--bad)','stroke-width':2.5},PILLS);el('path',{d:`M${fx-6},${fy-6}L${fx+6},${fy+6}M${fx+6},${fy-6}L${fx-6},${fy+6}`},g)}
+    if(m.label){const g=el('g',{class:'pill '+kind},PILLS),t=el('text',{x:0,y:0,'text-anchor':'middle'},g);t.textContent=m.label;
+      const bb=t.getBBox(),w=bb.width+12,h=16;let px=x,py=y-14;px=clamp(px,w/2+2,VW-w/2-2);py=clamp(py,h/2+2,VH-h/2-2);
+      el('rect',{x:px-w/2,y:py-h/2,width:w,height:h,rx:8},g);g.appendChild(t);t.setAttribute('x',px);t.setAttribute('y',py+3.5)}
+  });
+  drawClock();
+  $('play').textContent=playing?'일시정지':'재생';
+}
+function go(k,play){K=clamp(k,0,steps().length-1);TAU=0;if(play!=null)playing=play;started=true;render()}
+function setScene(id){
+  SC=CONFIG.scenes.find(s=>s.id===id)||CONFIG.scenes[0];$('scene').value=SC.id;
+  const ol=$('list');ol.innerHTML='';let lastG=null;
+  SC.steps.forEach((s,i)=>{if(s.group!==lastG){const h=document.createElement('li');h.className='gh '+(s.group||'');h.textContent=GROUP[s.group]||'';ol.appendChild(h);lastG=s.group}
+    const li=document.createElement('li');li.className='st';li.tabIndex=0;li.setAttribute('role','button');li.setAttribute('aria-label',(i+1)+'단계: '+s.title);
+    li.innerHTML='<span></span><span></span>';li.children[0].textContent=i+1;li.children[1].textContent=s.title;
+    const f=()=>go(i,true);li.onclick=f;li.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();f()}};ol.appendChild(li)});
+  const hid=new Set(SC.hide||[]);for(const id in N)N[id].g.style.display=hid.has(id)?'none':'';for(const id in E)E[id].g.style.display=hid.has(id)?'none':'';
+  K=0;TAU=0;render();
+}
+/* ---- 화면 ---- */
+$('ttl').textContent=CONFIG.title;document.title=CONFIG.title;
+if(CONFIG.chapters){CONFIG.chapters.forEach((c,i)=>{if(i){const s=document.createElement('i');s.textContent='→';$('chap').appendChild(s)}const a=document.createElement('a');a.href=c.href||'#';a.textContent=c.label;if(c.current)a.setAttribute('aria-current','page');$('chap').appendChild(a)})}
+else $('chap').remove();
+CONFIG.scenes.forEach(s=>{const o=document.createElement('option');o.value=s.id;o.textContent=s.tab;$('scene').appendChild(o)});
+$('scene').onchange=e=>{setScene(e.target.value);playing=true;started=true;render()};
+const colOf=k=>k==='res'?'ok':k==='sig'?'cur':k==='fail'?'bad':'wrk';
+CONFIG.legend.forEach(([k,t])=>{const s=document.createElement('span'),b=document.createElement('b');b.style.borderColor=`var(--${colOf(k)})`;s.appendChild(b);s.appendChild(document.createTextNode(t));$('key').appendChild(s)});
+if(CONFIG.nodes.some(n=>n.candidate)){const s=document.createElement('span'),b=document.createElement('b');b.className='dash';s.appendChild(b);s.appendChild(document.createTextNode('해결 후보로 추가되는 장치'));$('key').appendChild(s)}
+$('play').onclick=()=>{if(!playing&&K===steps().length-1&&TAU>=stepLen(steps()[K]))go(0);playing=!playing;started=true;render()};
+$('prev').onclick=()=>go(K-1,false);$('next').onclick=()=>go(K+1,false);$('first').onclick=()=>go(0,false);
+$('speed').onchange=e=>{SPEED=+e.target.value};
+let last=null;
+function loop(ts){if(last!=null&&playing){TAU+=Math.min(.1,(ts-last)/1000)*SPEED;const s=steps()[K];
+  if(TAU>=stepLen(s)){if(K<steps().length-1){K++;TAU=0}else{TAU=stepLen(s);playing=false}}render()}last=ts;requestAnimationFrame(loop)}
+build();setScene(Q.get('s')||CONFIG.scenes[0].id);
+if(EMBED&&'IntersectionObserver' in window){new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){if(!started){started=true;go(0)}playing=true}else playing=false;render()}),{threshold:.2}).observe($('frame'))}
+else{playing=true;started=true}
+if(matchMedia('(prefers-reduced-motion: reduce)').matches){playing=false;TAU=stepLen(steps()[0]);render()}
+requestAnimationFrame(loop);
+window.__sim={type:'step',get kind(){return CONFIG.kind},get scenes(){return CONFIG.scenes.map(s=>s.id)},scene(id){setScene(id);playing=false;render()},
+  get steps(){return SC.steps},get step(){return K},get playing(){return playing},
+  at(k,u){K=k;const s=steps()[k];TAU=u==null?stepLen(s):u*msgs(s).length*D;playing=false;render()},
+  msgTimes(k){return msgs(steps()[k]).map((m,j)=>(j+.5)/Math.max(1,msgs(steps()[k]).length))},
+  get clock(){return SC.clock?clockNow():null},
+  config:CONFIG};
+})();
+</script>
+</body>
+</html>

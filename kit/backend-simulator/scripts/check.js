@@ -41,17 +41,20 @@ async function stepChecks(open,scenes){
     }
     /* 2. 그림 배치: 구성요소 겹침, 선이 다른 구성요소를 지남, 선끼리 교차, 그림 밖 */
     const o=[];const [VW,VH]=C.view;
-    const R=C.nodes.map(n=>({id:n.id,x:n.x,y:n.y,w:n.w,h:n.h}));
-    for(let i=0;i<R.length;i++){const a=R[i];if(!inside(a,{x:0,y:0,w:VW,h:VH}))o.push(`${a.id} 그림 밖`);for(let j=i+1;j<R.length;j++)if(ov({x:a.x-4,y:a.y-4,w:a.w+8,h:a.h+8},R[j]))o.push(`${a.id} ↔ ${R[j].id} 너무 가까움`)}
+    /* 상황마다 숨긴 구성요소·선(hide)은 빼고 본다 (2026-12-06: 상황별 숨김 추가) */
     const segX=(a,b,c,d)=>{const cr=(p,q,r)=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);const d1=cr(c,d,a),d2=cr(c,d,b),d3=cr(a,b,c),d4=cr(a,b,d);return d1*d2<0&&d3*d4<0};
     const segRect=(a,b,r)=>{const inR=p=>p[0]>r.x&&p[0]<r.x+r.w&&p[1]>r.y&&p[1]<r.y+r.h;if(inR(a)||inR(b))return true;const c=[[r.x,r.y],[r.x+r.w,r.y],[r.x+r.w,r.y+r.h],[r.x,r.y+r.h]];return [0,1,2,3].some(i=>segX(a,b,c[i],c[(i+1)%4]))};
-    const segs=[];C.edges.forEach(e=>{for(let i=1;i<e.pts.length;i++)segs.push({e,a:e.pts[i-1],b:e.pts[i]})});
-    segs.forEach(s=>R.forEach(r=>{const sh={x:r.x+1.5,y:r.y+1.5,w:r.w-3,h:r.h-3};if(segRect(s.a,s.b,sh)&&(r.id!==s.e.from&&r.id!==s.e.to||segRect(s.a,s.b,{x:r.x+3,y:r.y+3,w:r.w-6,h:r.h-6})))o.push(`선 ${s.e.id} ↔ ${r.id}`)}));
-    for(let i=0;i<segs.length;i++)for(let j=i+1;j<segs.length;j++)if(segs[i].e!==segs[j].e&&segX(segs[i].a,segs[i].b,segs[j].a,segs[j].b))o.push(`선 ${segs[i].e.id} ↔ 선 ${segs[j].e.id}`);
+    for(const scc of C.scenes){const hid=new Set(scc.hide||[]),pre=C.scenes.length>1&&hid.size?scc.id+' ':'';
+    const R=C.nodes.filter(n=>!hid.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y,w:n.w,h:n.h}));
+    for(let i=0;i<R.length;i++){const a=R[i];if(!inside(a,{x:0,y:0,w:VW,h:VH}))o.push(`${pre}${a.id} 그림 밖`);for(let j=i+1;j<R.length;j++)if(ov({x:a.x-4,y:a.y-4,w:a.w+8,h:a.h+8},R[j]))o.push(`${pre}${a.id} ↔ ${R[j].id} 너무 가까움`)}
+    const segs=[];C.edges.filter(e=>!hid.has(e.id)).forEach(e=>{for(let i=1;i<e.pts.length;i++)segs.push({e,a:e.pts[i-1],b:e.pts[i]})});
+    segs.forEach(s=>R.forEach(r=>{const sh={x:r.x+1.5,y:r.y+1.5,w:r.w-3,h:r.h-3};if(segRect(s.a,s.b,sh)&&(r.id!==s.e.from&&r.id!==s.e.to||segRect(s.a,s.b,{x:r.x+3,y:r.y+3,w:r.w-6,h:r.h-6})))o.push(`${pre}선 ${s.e.id} ↔ ${r.id}`)}));
+    for(let i=0;i<segs.length;i++)for(let j=i+1;j<segs.length;j++)if(segs[i].e!==segs[j].e&&segX(segs[i].a,segs[i].b,segs[j].a,segs[j].b))o.push(`${pre}선 ${segs[i].e.id} ↔ 선 ${segs[j].e.id}`);
+    }
     /* 구성요소 안 글자가 칸 안에 들어가는지, 값 줄의 이름과 값이 겹치는지 (모든 상황·단계 끝 상태) */
     for(const sc of scenes){await page.evaluate(id=>__sim.scene(id),sc);const n=await page.evaluate(()=>__sim.steps.length);
       for(let k=0;k<n;k++){await page.evaluate(k=>__sim.at(k),k);
-        const bad=await page.evaluate(()=>{const out=[];document.querySelectorAll('#svg .n').forEach(g=>{const id=g.dataset.id,n=__sim.config.nodes.find(x=>x.id===id);
+        const bad=await page.evaluate(()=>{const out=[];document.querySelectorAll('#svg .n').forEach(g=>{if(g.style.display==='none')return;const id=g.dataset.id,n=__sim.config.nodes.find(x=>x.id===id);
           g.querySelectorAll('text').forEach(t=>{if(!t.textContent||t.getAttribute('visibility')==='hidden')return;const b=t.getBBox();if(b.x<n.x+2||b.x+b.width>n.x+n.w-2||b.y<n.y||b.y+b.height>n.y+n.h)out.push(`${id} 글자 넘침 "${t.textContent}"`)});
           const rk=[...g.querySelectorAll('.rk')],rv=[...g.querySelectorAll('.rv')];rk.forEach((k,i)=>{const a=k.getBBox(),b=rv[i].getBBox();if(a.x+a.width+6>b.x)out.push(`${id} 값 줄 겹침 "${k.textContent}" ↔ "${rv[i].textContent}"`)})});return out});
         bad.forEach(b=>o.push(`${sc} ${k+1}단계: ${b}`));}}
@@ -74,7 +77,7 @@ async function stepChecks(open,scenes){
         for(const u of us){await page.evaluate(([k,u])=>__sim.at(k,u),[k,u]);
           const r=await page.evaluate(()=>{const s=__sim.steps[__sim.step],C=__sim.config,out=[];
             document.querySelectorAll('#svg .pill').forEach(p=>{const b=p.getBBox(),lab=p.textContent;const m=(s.msgs||[]).find(m=>m.label===lab)||{};const e=C.edges.find(e=>e.id===m.edge)||{};
-              C.nodes.forEach(n=>{if(n.id===e.from||n.id===e.to)return;if(b.x+1<n.x+n.w&&n.x+1<b.x+b.width&&b.y+1<n.y+n.h&&n.y+1<b.y+b.height)out.push(`"${lab}" ↔ ${n.id}`)});
+              const sc=C.scenes.find(x=>x.steps===__sim.steps)||{},hid=new Set(sc.hide||[]);C.nodes.forEach(n=>{if(n.id===e.from||n.id===e.to||hid.has(n.id))return;if(b.x+1<n.x+n.w&&n.x+1<b.x+b.width&&b.y+1<n.y+n.h&&n.y+1<b.y+b.height)out.push(`"${lab}" ↔ ${n.id}`)});
               if(b.x<0||b.y<0||b.x+b.width>C.view[0]||b.y+b.height>C.view[1])out.push(`"${lab}" 그림 밖`)});return out});
           r.forEach(x=>po.push(`${sc} ${k+1}단계: ${x}`));}}}
     add('메시지 이름표 겹침 없음',po.length===0,[...new Set(po)].slice(0,12).join(' / '));
